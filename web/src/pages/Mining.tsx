@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { Card, Chip, Metric, Note } from '../components/ui'
 import { MiningGraph } from '../components/MiningGraph'
 import { useApp } from '../App'
+import { useLocalMapping } from '../domain/useLocalMapping'
 import { fmt } from '../domain/rules'
 import {
   buildCases, conformance, filterEvents, mine, parseEventCSV, rootCauses, sampleCSV, simulate,
@@ -16,7 +17,9 @@ export default function Mining() {
   const [mode, setMode] = useState<'logs' | 'capture'>('logs')
   const [tab, setTab] = useState<Tab>('overview')
   const [datasetName, setDatasetName] = useState('Order intake · mined sample')
-  const [events, setEvents] = useState<MiningEvent[]>(() => parseEventCSV(sampleCSV()))
+  const [log, setLog] = useState<{ events: MiningEvent[]; source: 'sample' | 'imported' }>(
+    () => ({ events: parseEventCSV(sampleCSV()), source: 'sample' }))
+  const { events } = log
   const [filter, setFilter] = useState<MiningFilter>({})
   const [selectedActivity, setSelectedActivity] = useState<string>()
   const [selectedCase, setSelectedCase] = useState<string>()
@@ -27,14 +30,20 @@ export default function Mining() {
   const [waitReduction, setWaitReduction] = useState(0)
   const [objectKey, setObjectKey] = useState('')
   const [aiProcess, setAiProcess] = useState('')
-  const [aiBusy, setAiBusy] = useState(false)
-  const [aiError, setAiError] = useState('')
-  const [aiMapping, setAiMapping] = useState<Record<string, { step: string; confidence: number }>>({})
+  const comparison = useRef<HTMLSelectElement>(null)
+  const review = useCallback(() => {
+    setMode('logs')
+    setTab('insights')
+    requestAnimationFrame(() => comparison.current?.focus())
+  }, [])
   const fileInput = useRef<HTMLInputElement>(null)
 
   const baseline = useMemo(() => mine(events), [events])
   const filtered = useMemo(() => filterEvents(events, filter), [events, filter])
   const mined = useMemo(() => mine(filtered), [filtered])
+  const vocabulary = processes.find(p => p.id === (aiProcess || processes[0]?.id))
+  const { mapping: aiMapping, error: aiError, busy: aiBusy, compare, allowed, cancel } =
+    useLocalMapping(log.source, mined, vocabulary?.id ?? '', review)
   const reference = mined.variants[0]?.path.split(' → ') ?? []
   const conformanceResult = useMemo(() => conformance(filtered, reference), [filtered, reference.join('|')])
   const causes = useMemo(() => rootCauses(mined.caseRecords, 'slow'), [mined])
@@ -50,7 +59,7 @@ export default function Mining() {
     const text = await file.text()
     const parsed = parseEventCSV(text)
     if (!parsed.length) { notify('Import failed', 'No case_id/activity/timestamp rows found.', true); return }
-    setEvents(parsed)
+    setLog({ events: parsed, source: 'imported' })
     setDatasetName(file.name.replace(/\.csv$/i, ''))
     setSelectedCase(undefined)
     notify('Event log imported', `${buildCases(parsed).length} cases · ${parsed.length} events`)
@@ -66,7 +75,7 @@ export default function Mining() {
         <div className="spacer" />
         {mode === 'logs' && (
           <>
-            <button className="btn" onClick={() => { setEvents(parseEventCSV(sampleCSV())); setDatasetName('Order intake · mined sample'); setFilter({}) }}>Sample log</button>
+            <button className="btn" onClick={() => { setLog({ events: parseEventCSV(sampleCSV()), source: 'sample' }); setDatasetName('Order intake · mined sample'); setFilter({}) }}>Sample log</button>
             <button className="btn primary" onClick={() => fileInput.current?.click()}>Import CSV</button>
             <input ref={fileInput} type="file" accept=".csv,text/csv" hidden
               onChange={event => { const file = event.target.files?.[0]; if (file) void importFile(file) }} />
@@ -255,30 +264,19 @@ export default function Mining() {
             <div className="mining-tab">
               <Card title="AI map alignment" subtitle="Local transformers.js: match mined activities to a process vocabulary." glyph="✦">
                 <div className="row-meta" style={{ marginBottom: 8 }}>
-                  <select value={aiProcess || processes[0]?.id || ''} onChange={e => { setAiProcess(e.target.value); setAiMapping({}); setAiError('') }} aria-label="Process vocabulary">
+                  <select ref={comparison} value={vocabulary?.id ?? ''} onChange={e => setAiProcess(e.target.value)} aria-label="Process vocabulary">
                     {processes.map(process => <option key={process.id} value={process.id}>{process.name}</option>)}
                   </select>
-                  <button className="btn small" disabled={aiBusy || !processes.length} onClick={async () => {
-                    const vocabulary = processes.find(p => p.id === (aiProcess || processes[0]?.id))
-                    if (!vocabulary) return
-                    setAiBusy(true); setAiError(''); setAiMapping({})
-                    try {
-                      const response = await fetch('http://127.0.0.1:4183/api/map', {
-                        method: 'POST', headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify({ activities: mined.activities.map(a => a.name), steps: vocabulary.steps.map(step => ({ id: step.id, label: step.name })) }),
-                      })
-                      if (!response.ok) throw new Error(`AI sidecar HTTP ${response.status}`)
-                      const data = await response.json() as { mapping: Record<string, string>; confidence?: Record<string, number> }
-                      const next: Record<string, { step: string; confidence: number }> = {}
-                      for (const [activity, step] of Object.entries(data.mapping)) next[activity] = { step, confidence: data.confidence?.[activity] ?? 0 }
-                      setAiMapping(next)
-                    } catch (error) { setAiError(error instanceof Error ? error.message : 'AI unavailable') }
-                    finally { setAiBusy(false) }
-                  }}>{aiBusy ? 'Thinking…' : 'Suggest with AI'}</button>
-                  <span className="subtle">Start the local sidecar on :4183</span>
+                  <button className="btn small" disabled={!allowed || !mined.activities.length} onClick={() => {
+                    if (aiBusy) cancel()
+                    else if (allowed && vocabulary) void compare(mined.activities.map(a => a.name), vocabulary.steps)
+                  }}>{aiBusy ? 'Cancel comparison' : 'Suggest with AI'}</button>
+                  <span className="subtle">{log.source === 'imported'
+                    ? 'Imported logs stay in this browser. AI alignment is available only for the sample log.'
+                    : 'Start the local sidecar on :4183'}</span>
                 </div>
                 {aiError && <p className="subtle" style={{ color: 'var(--orange)' }}>{aiError}</p>}
-                {Object.keys(aiMapping).length === 0 ? <p className="subtle">No AI mapping yet. Activity labels are sent; case ids and event rows are not.</p> : (
+                {Object.keys(aiMapping).length === 0 ? <p className="subtle">No AI matches to display.</p> : (
                   <table className="table compact"><thead><tr><th>Activity</th><th>Map step</th><th className="num">Confidence</th></tr></thead><tbody>
                     {Object.entries(aiMapping).map(([activity, value]) => <tr key={activity}><td>{activity}</td><td>{processes.find(p => p.id === (aiProcess || processes[0]?.id))?.steps.find(s => s.id === value.step)?.name ?? value.step}</td><td className="num">{Math.round(value.confidence * 100)}%</td></tr>)}
                   </tbody></table>

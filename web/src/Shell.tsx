@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { NAV, useApp } from './App'
+import { SkybarAgents } from './components/skybar/SkybarAgents'
+import { activityRuns } from './components/skybar/activity'
+import { ReportMapping, type MappingActivity } from './domain/useLocalMapping'
 import Overview from './pages/Overview'
 import Strategy from './pages/Strategy'
 import Discoveries from './pages/Discoveries'
@@ -39,8 +42,14 @@ const PAGES = {
   governance: Governance,
 }
 
-export function Shell() {
-  const { page, navigate, toast, policy, processes, opportunities, initiatives, selectProcess, selectOpportunity, selectInitiative, governance, sync, exportBrief, theme, setTheme } = useApp()
+export function Shell({ portalTarget }: { portalTarget?: Element }) {
+  const { page, navigate, answers, toast, policy, processes, opportunities, initiatives, selectProcess, selectOpportunity, selectInitiative, governance, sync, exportBrief, theme, setTheme } = useApp()
+  const [comparison, report] = useState<MappingActivity | null>(null)
+  const answer = !answers.length ? null : answers.some(row => row.toVerify.length > 0) ? 'review' : 'done'
+  const runs = activityRuns(page, comparison, answer)
+  // Never leave an active comparison as a side effect of reviewing an older answer.
+  const review = comparison?.status === 'review' ? comparison.review
+    : comparison?.status !== 'running' && answer === 'review' ? () => navigate('ask') : undefined
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -114,6 +123,7 @@ export function Shell() {
             )}
           </div>
           <div className="spacer" />
+          <SkybarAgents app="processlink" portalTarget={portalTarget} runs={runs} onReview={review} />
           <button className="icon-btn" onClick={sync} aria-label="Sync sources" title="Sync sources"><Icon name="sync" size={16} /></button>
           <button className="icon-btn" onClick={() => navigate('ask')} aria-label="Ask ProcessLink" title="Ask ProcessLink"><Icon name="ask" size={16} /></button>
           <button className="icon-btn" onClick={exportBrief} aria-label="Export brief" title="Export brief"><Icon name="export" size={16} /></button>
@@ -127,7 +137,7 @@ export function Shell() {
           </button>
         </div>
         <div className="content">
-          <Current />
+          <ReportMapping.Provider value={report}><Current /></ReportMapping.Provider>
         </div>
         <FloatingNotes />
       </main>
