@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Card, Chip, Empty, KV, PageHead } from '../components/ui'
 import { useApp } from '../App'
+import { useLocalMapping } from '../domain/useLocalMapping'
 import { FeedbackPanel } from '../components/FeedbackPanel'
 import { FeedbackButton } from '../components/FeedbackButton'
 import { osGet, type LiveMap } from '../domain/osBridge'
@@ -27,9 +28,8 @@ export default function OsMaps() {
   const [commentBusy, setCommentBusy] = useState(false)
   const [commentError, setCommentError] = useState('')
   const [commentNode, setCommentNode] = useState('')
-  const [aiBusy, setAiBusy] = useState(false)
-  const [aiError, setAiError] = useState('')
-  const [aiMapping, setAiMapping] = useState<Record<string, { step: string; confidence: number }>>({})
+  const comparison = useRef<HTMLSelectElement>(null)
+  const review = useCallback(() => comparison.current?.focus(), [])
   const [aiThreshold, setAiThreshold] = useState(0.35)
 
   useEffect(() => {
@@ -51,6 +51,8 @@ export default function OsMaps() {
   }, [selected])
 
   const process = processes.find(item => item.id === processId) ?? processes[0]
+  const { mapping: aiMapping, error: aiError, busy: aiBusy, compare, allowed, cancel } =
+    useLocalMapping('map', detail?.id === selected ? detail : null, process?.id ?? '', review)
   const normalization = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   const mapLabels = (detail?.nodes.filter(node => node.type === 'step') ?? []).map(node => normalization(node.label))
   const processLabels = (process?.steps ?? []).map(step => normalization(step.name))
@@ -72,25 +74,11 @@ export default function OsMaps() {
   const semanticMatches = process ? process.steps.filter(step => Object.values(visibleAIMapping).some(value => value.step === step.id)) : []
   const semanticMissing = process ? process.steps.filter(step => !semanticMatches.some(match => match.id === step.id)) : []
   const semanticMapOnly = (detail?.nodes.filter(node => node.type === 'step') ?? []).filter(node => !Object.keys(visibleAIMapping).some(label => label === node.label))
-  const runAIC = async () => {
-    if (!detail || !process) return
-    setAiBusy(true); setAiError(''); setAiMapping({})
-    try {
-      const response = await fetch('http://127.0.0.1:4183/api/map', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          activities: detail.nodes.filter(node => node.type === 'step').map(node => node.label),
-          steps: process.steps.map(step => ({ id: step.id, label: step.name })),
-        }),
-      })
-      if (!response.ok) throw new Error(`AI sidecar HTTP ${response.status}`)
-      const data = await response.json() as { mapping: Record<string, string>; confidence?: Record<string, number> }
-      const next: Record<string, { step: string; confidence: number }> = {}
-      for (const [label, step] of Object.entries(data.mapping)) next[label] = { step, confidence: data.confidence?.[label] ?? 0 }
-      setAiMapping(next)
-    } catch (error) {
-      setAiError(error instanceof Error ? error.message : 'AI unavailable')
-    } finally { setAiBusy(false) }
+  const runAIC = () => {
+    if (aiBusy) cancel()
+    else if (allowed && detail && process) {
+      void compare(detail.nodes.filter(node => node.type === 'step').map(node => node.label), process.steps)
+    }
   }
   const steps = (detail?.nodes.filter(node => node.type === 'step') ?? []).filter(step => {
     const value = search.toLowerCase()
@@ -208,13 +196,13 @@ export default function OsMaps() {
 
                 <Card title="Process comparison" subtitle="Compare live map steps with a ProcessLink process." glyph="⇄">
                   <div className="row-meta" style={{ marginBottom: 8 }}>
-                    <select value={processId || process?.id || ''} onChange={e => setProcessId(e.target.value)} aria-label="Process">
+                    <select ref={comparison} value={processId || process?.id || ''} onChange={e => setProcessId(e.target.value)} aria-label="Process">
                       {processes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
                     <Chip tone="green">{Object.keys(aiMapping).length ? semanticMatches.length : matched.length} matched</Chip>
                     <Chip tone="orange">{Object.keys(aiMapping).length ? semanticMissing.length : missing.length} missing</Chip>
                     <Chip tone="blue">{Object.keys(aiMapping).length ? semanticMapOnly.length : extra.length} map-only</Chip>
-                    <button className="btn small" onClick={runAIC} disabled={aiBusy || !detail || !process}>{aiBusy ? 'Thinking…' : 'AI compare'}</button>
+                    <button className="btn small" onClick={runAIC} disabled={!allowed || !mapLabels.length}>{aiBusy ? 'Cancel comparison' : 'AI compare'}</button>
                     <label className="tiny">min {Math.round(aiThreshold * 100)}%</label>
                     <input type="range" min={0.2} max={0.9} step={0.05} value={aiThreshold} onChange={e => setAiThreshold(Number(e.target.value))} aria-label="AI confidence threshold" />
                   </div>

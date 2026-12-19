@@ -105,7 +105,7 @@ const pageFromHash = (): Page => {
   return NAV.some(item => item.id === raw) ? (raw as Page) : 'overview'
 }
 
-export default function ProcessLink({ embedded = false }: { embedded?: boolean } = {}) {
+export default function ProcessLink({ embedded = false, portalTarget }: { embedded?: boolean; portalTarget?: Element } = {}) {
   const [page, setPage] = useState<Page>(() => {
     if (!embedded) return pageFromHash()
     const requested = new URLSearchParams(window.location.search).get('p')
@@ -593,7 +593,7 @@ export default function ProcessLink({ embedded = false }: { embedded?: boolean }
 
   return (
     <AppContext.Provider value={value}>
-      <Shell />
+      <Shell portalTarget={portalTarget} />
     </AppContext.Provider>
   )
 }
